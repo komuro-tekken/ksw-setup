@@ -34,7 +34,7 @@ irm https://raw.githubusercontent.com/komuro-tekken/ksw-setup/main/setup.ps1 | i
 - Chrome で Claude in Chrome の拡張機能のページを開き、本人が追加して、Claude と同じ組織（KOMURO STEEL WORKS）でログインする。できなければ、続きの中で Claude が案内する
 - 会社の非公開の置き場から、共通ルールとスキルを取ってきて Claude に組み込む（置き場所は `%USERPROFILE%\KSW-AI`）
 - デスクトップとスタートメニューに「業務フロー」のアイコンを作る
-- Orca に「KSW-AI」を登録して開く
+- Orca を開いて準備を待ち、「KSW-AI」を登録して、一覧に載ったかを確かめる。できなければ、手で直す方法を出す
 
 続きの設定（本人のこと・連携）は、Orca の中の Claude が質問しながら進めます。
 

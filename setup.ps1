@@ -273,8 +273,10 @@ function Find-OrcaCli {
         $list += (Join-Path $bin 'orca.exe')
         $list += (Join-Path $bin 'orca.cmd')
     }
-    $c = Get-Command orca.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($c) { $list += $c.Source }
+    foreach ($n in @('orca.exe', 'orca.cmd')) {
+        $c = Get-Command $n -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($c) { $list += $c.Source }
+    }
     return First-Existing $list
 }
 
@@ -948,48 +950,145 @@ function Step-FlowIcon {
 }
 
 # ---------- 13. Orca に登録して開く ----------
+# Orca の操作の入口（orca.exe）を、待ち時間の上限つきで動かす。
+# - 出力は UTF-8 で読む（日本語の入った場所を正しく比べるため）。
+# - 「orca open」で起きた Orca が出力の口を握ったままになっても止まらないよう、道具が終わるのだけを待ち、
+#   出力は終わったあと最大2秒だけ待って読む（PowerShell の & で動かすと、Orca を閉じるまで戻らないことがある）。
+function Invoke-Orca([string[]]$Arguments, [int]$TimeoutSec = 60) {
+    $quoted = foreach ($a in $Arguments) {
+        if ($a -eq '') { '""' }
+        elseif ($a -notmatch '[\s"]') { $a }
+        else { '"' + (($a -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
+    }
+    $code = 1
+    $text = ''
+    $timedOut = $false
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $script:OrcaCli
+        $psi.Arguments = ($quoted -join ' ')
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+        $p = [Diagnostics.Process]::Start($psi)
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if ($p.WaitForExit($TimeoutSec * 1000)) {
+            $code = $p.ExitCode
+        } else {
+            $timedOut = $true
+            try { $p.Kill() } catch { }
+        }
+        $parts = @()
+        if ($outTask.Wait(2000)) { $parts += $outTask.Result }
+        if ($errTask.Wait(2000)) { $parts += $errTask.Result }
+        $text = ($parts -join "`n").Trim()
+    } catch {
+        $text = "$_"
+    }
+    $note = ''
+    if ($timedOut) { $note = '・{0}秒で打ち切り' -f $TimeoutSec }
+    Write-Log ('実行: orca {0}（終わりの番号 {1}{2}）' -f ($Arguments -join ' '), $code, $note)
+    if ($code -ne 0) {
+        foreach ($l in (($text -split "`n") | Select-Object -Last 15)) { Write-Log ('    | {0}' -f $l) }
+    }
+    return [pscustomobject]@{ Code = $code; Text = $text; TimedOut = $timedOut }
+}
+
+function Test-OrcaReady {
+    $s = ConvertFrom-JsonSafe (Invoke-Orca @('status', '--json') 20).Text
+    return [bool]($s -and $s.result -and $s.result.runtime -and $s.result.runtime.reachable)
+}
+
+function Get-OrcaPathKey([string]$Path) {
+    return ($Path -replace '/', '\').TrimEnd('\').ToLowerInvariant()
+}
+
+# Orca の左の一覧（登録）を読む。読めなければ Ok が $false。
+function Get-OrcaRepos {
+    $r = Invoke-Orca @('repo', 'list', '--json') 30
+    $j = ConvertFrom-JsonSafe $r.Text
+    if ($r.Code -ne 0 -or -not $j -or -not $j.ok -or -not $j.result) {
+        return [pscustomobject]@{ Ok = $false; Repos = @() }
+    }
+    return [pscustomobject]@{ Ok = $true; Repos = @($j.result.repos | Where-Object { $_ -and $_.path }) }
+}
+
+function Select-OrcaRepo($Repos, [string]$Key) {
+    return @($Repos | Where-Object { (Get-OrcaPathKey $_.path) -eq $Key })
+}
+
+function Test-OrcaHidden($Repo) {
+    return [bool]($Repo.PSObject.Properties['hiddenAt'] -and $Repo.hiddenAt)
+}
+
+# 自動で直せなかったときに、本人が手で直す方法を出す
+function Show-OrcaManual {
+    Write-Note 'Orca の左の一覧に「KSW-AI」を自動では載せられませんでした。次のとおり手で載せてください。'
+    Write-Note ('・Orca の左の「プロジェクト」の「＋」を押し、{0} のフォルダを選んでください。' -f $RepoDir)
+    Write-Note '・載せたら、Orca の中の Claude に「セットアップの続きをして」と送ってください。一覧も確かめて直します。'
+}
+
 function Step-OrcaRegister {
     Write-Step 13 'Orca に「KSW-AI」を登録して開きます'
     if (-not $script:OrcaCli) { $script:OrcaCli = Find-OrcaCli }
     if (-not $script:OrcaCli) {
         try { Start-Process -FilePath $script:OrcaExe } catch { }
-        Write-Note 'Orca を開きました。登録は Orca の中の Claude に頼みます。'
-        return $false
-    }
-    Write-Info 'Orca を開いています。初めてのときは1分ほどかかります。'
-    $o = Invoke-Native $script:OrcaCli @('open', '--json')
-    $ready = $false
-    for ($i = 0; $i -lt 40 -and -not $ready; $i++) {
-        $s = ConvertFrom-JsonSafe (Invoke-Native $script:OrcaCli @('status', '--json')).Text
-        if ($s -and $s.result -and $s.result.runtime -and $s.result.runtime.reachable) { $ready = $true; break }
-        if ($i -eq 3) { try { Start-Process -FilePath $script:OrcaExe } catch { } }
-        Start-Sleep -Seconds 3
-    }
-    if (-not $ready) {
-        Write-Note 'Orca の準備が終わるのを待ちきれませんでした。登録は Orca の中の Claude に頼みます。'
+        Write-Note 'Orca の操作の入口が見つからないので、Orca だけ開きました。'
+        Show-OrcaManual
         return $false
     }
 
-    $want = ([IO.Path]::GetFullPath($RepoDir)).TrimEnd('\').ToLowerInvariant()
-    $found = $false
-    $l = ConvertFrom-JsonSafe (Invoke-Native $script:OrcaCli @('repo', 'list', '--json')).Text
-    if ($l -and $l.result -and $l.result.repos) {
-        foreach ($repo in $l.result.repos) {
-            if (-not $repo.path) { continue }
-            $p = ($repo.path -replace '/', '\').TrimEnd('\').ToLowerInvariant()
-            if ($p -eq $want) { $found = $true }
+    # 1. Orca を起こして、準備ができるのを待つ（最大3分ほど）
+    Write-Info 'Orca を開いています。初めてのときは1〜2分かかります。'
+    if (-not (Test-OrcaReady)) {
+        [void](Invoke-Orca @('open', '--json') 45)
+        $ready = $false
+        for ($i = 0; $i -lt 50; $i++) {
+            if (Test-OrcaReady) { $ready = $true; break }
+            if ($i -eq 5) { try { Start-Process -FilePath $script:OrcaExe } catch { } }
+            if ($i -gt 0 -and ($i % 10) -eq 0) { Write-Info 'まだ Orca の準備を待っています。そのままお待ちください。' }
+            Start-Sleep -Seconds 3
         }
-    }
-    if (-not $found) {
-        $a = Invoke-Native $script:OrcaCli @('repo', 'add', '--path', $RepoDir, '--kind', 'git', '--json')
-        if ($a.Code -ne 0) {
-            Write-Note 'Orca の一覧に載せられませんでした。登録は Orca の中の Claude に頼みます。'
+        if (-not $ready) {
+            Write-Note 'Orca の準備が終わるのを待ちきれませんでした。'
+            Show-OrcaManual
             return $false
         }
-        Write-Info '左の一覧に「KSW-AI」を載せました。'
-    } else {
-        Write-Info '左の一覧に「KSW-AI」が載っています。'
     }
+    Write-Info 'Orca の準備ができました。'
+
+    # 2. 今の一覧を読む
+    $want = Get-OrcaPathKey ([IO.Path]::GetFullPath($RepoDir))
+    $list = Get-OrcaRepos
+    if (-not $list.Ok) {
+        Write-Note 'Orca の左の一覧を読めませんでした。'
+        Show-OrcaManual
+        return $false
+    }
+
+    # 3. 新しい場所を登録する（すでにあれば何もしない）
+    if (@(Select-OrcaRepo $list.Repos $want).Count -eq 0) {
+        [void](Invoke-Orca @('repo', 'add', '--path', $RepoDir, '--kind', 'git', '--json') 60)
+    }
+
+    # 4. 一覧で確かめる。新しい場所が隠れていたら表に出す。
+    $list = Get-OrcaRepos
+    $hiddenNew = @()
+    if ($list.Ok) { $hiddenNew = @(Select-OrcaRepo $list.Repos $want | Where-Object { Test-OrcaHidden $_ }) }
+    if ($hiddenNew.Count -gt 0) {
+        foreach ($repo in $hiddenNew) { [void](Invoke-Orca @('repo', 'unhide', '--repo', ('id:' + [string]$repo.id), '--json') 30) }
+        $list = Get-OrcaRepos
+    }
+    $newOk = $list.Ok -and (@(Select-OrcaRepo $list.Repos $want | Where-Object { -not (Test-OrcaHidden $_) }).Count -gt 0)
+    if (-not $newOk) {
+        Show-OrcaManual
+        return $false
+    }
+    Write-Info '左の一覧に「KSW-AI」が載っているのを確かめました。'
     Save-Step 'orca-register'
 
     # セットアップがもう終わっている人には、チャットを勝手に始めない
@@ -997,8 +1096,8 @@ function Step-OrcaRegister {
     if ((Test-Path -LiteralPath $profileMd) -and ((Get-Content -LiteralPath $profileMd -Raw -Encoding UTF8) -match '段目まで（完了）')) {
         return $false
     }
-    $c = Invoke-Native $script:OrcaCli @('agent', 'launch', '--agent', 'claude', '--worktree', ('path:' + $RepoDir),
-        '--prompt', 'セットアップの続きをして', '--surface', 'chat', '--focus', '--json')
+    $c = Invoke-Orca @('agent', 'launch', '--agent', 'claude', '--worktree', ('path:' + $RepoDir),
+        '--prompt', 'セットアップの続きをして', '--surface', 'chat', '--focus', '--json') 90
     if ($c.Code -eq 0) {
         Save-Step 'chat-started'
         return $true
