@@ -554,50 +554,28 @@ function Step-GitHub {
     Write-Step 7 '会社の資料置き場（GitHub）にログインします'
     $st = Invoke-Native $script:Gh @('auth', 'status', '--hostname', 'github.com')
     if ($st.Code -ne 0) {
-        $errFile = Join-Path $env:TEMP ('ksw-gh-{0}.txt' -f (Get-Random))
-        $outFile = Join-Path $env:TEMP ('ksw-gh-out-{0}.txt' -f (Get-Random))
-        $inFile = Join-Path $env:TEMP ('ksw-gh-in-{0}.txt' -f (Get-Random))
-        Set-Content -LiteralPath $inFile -Value '' -Encoding ASCII
-        $ghArgs = @('auth', 'login', '--web', '--git-protocol', 'https', '--hostname', 'github.com')
-        $p = Start-Process -FilePath $script:Gh -ArgumentList $ghArgs -NoNewWindow -PassThru `
-            -RedirectStandardError $errFile -RedirectStandardOutput $outFile -RedirectStandardInput $inFile
-        $null = $p.Handle
-        $shown = $false
-        $deadline = (Get-Date).AddMinutes(15)
-        while (-not $p.HasExited -and (Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 700
-            if (-not $shown -and (Test-Path -LiteralPath $errFile)) {
-                $t = ''
-                try { $t = [IO.File]::ReadAllText($errFile) } catch { }
-                if ($t -cmatch '\b([A-Z0-9]{4}-[A-Z0-9]{4})\b') {
-                    $code = $Matches[1]
-                    $spaced = ($code.ToCharArray() -join ' ')
-                    try { Set-Clipboard -Value $code } catch { }
-                    Write-Host ''
-                    Write-Host '   ブラウザでGitHubの画面を開きます。次のコードを入れてください。' -ForegroundColor Yellow
-                    Write-Host '   （コードはコピー済みです。入れる欄をクリックして Ctrl キーを押しながら V を押すと貼り付けられます）' -ForegroundColor Yellow
-                    Write-Host ''
-                    Write-Host ('          {0}          ' -f $spaced) -ForegroundColor Black -BackgroundColor Yellow
-                    Write-Host ''
-                    Write-Host '   「Continue」→「Authorize」の順に押してください。GitHubのアカウントが無ければ、' -ForegroundColor Yellow
-                    Write-Host '   会社のメールに届いた招待から先にアカウントを作ってください。終わったら、この画面に戻ってきてください。' -ForegroundColor Yellow
-                    Write-Log 'GitHub のログイン用のコードを表示しました'
-                    try { Start-Process 'https://github.com/login/device' } catch { }
-                    $shown = $true
-                }
-            }
+        Write-Host ''
+        Write-Host '   このあと、英語の文が出ます。' -ForegroundColor Yellow
+        Write-Host '   「one-time code:」のあとの8文字（例 ABCD-1234）が、ログイン用のコードです。' -ForegroundColor Yellow
+        Write-Host '   1. Enter キーを押すと、ブラウザが開きます。' -ForegroundColor Yellow
+        Write-Host '   2. ブラウザの8つの枠に、そのコードを入れてください。' -ForegroundColor Yellow
+        Write-Host '   3. 「Continue」→「Authorize」の順に押してください。' -ForegroundColor Yellow
+        Write-Host '   GitHubのアカウントが無い人は、先に会社のメールに届いた招待からアカウントを作ってください。' -ForegroundColor Yellow
+        Write-Host '   終わると、この画面に「Logged in as …」と出て、自動で先へ進みます。' -ForegroundColor Yellow
+        Write-Host ''
+        Write-Log 'GitHub のログインを始めます（gh auth login を画面で実行）'
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & $script:Gh auth login --web --git-protocol https --hostname github.com
+        } catch {
+            Write-Log ('GitHub のログインでエラー: {0}' -f $_.Exception.Message)
+        } finally {
+            $ErrorActionPreference = $prevEap
         }
-        if (-not $p.HasExited) {
-            try { $p.Kill() } catch { }
-        }
-        $p.WaitForExit()
-        if (-not $shown) {
-            try { Write-Log ('GitHub のログインの表示: {0}' -f [IO.File]::ReadAllText($errFile)) } catch { }
-        }
-        Remove-Item -LiteralPath $errFile, $outFile, $inFile -ErrorAction SilentlyContinue
         $st = Invoke-Native $script:Gh @('auth', 'status', '--hostname', 'github.com')
         if ($st.Code -ne 0) {
-            Stop-Setup 'GitHub のログインが終わりませんでした（15分たったか、途中で止まりました）。' $Again
+            Stop-Setup 'GitHub のログインが終わりませんでした（途中で止まったか、コードが入れられませんでした）。' $Again
         }
         Write-Info 'ログインできました。'
     } else {
@@ -610,8 +588,10 @@ function Step-GitHub {
     $state = Get-OrgState
     if ($state -eq 'pending') {
         Write-Host ''
-        Write-Host '   会社からの招待が届いています。ブラウザで招待の画面を開きます。' -ForegroundColor Yellow
-        Write-Host '   緑の「Join komuro-tekken」を押してください。押すと、ここは自動で先へ進みます。' -ForegroundColor Yellow
+        Write-Host '   会社からの招待が届いています。ブラウザで、会社の招待の画面を開きます。' -ForegroundColor Yellow
+        Write-Host '   画面の緑のボタン「Join komuro-tekken」を押してください。' -ForegroundColor Yellow
+        Write-Host '   押したあと、この黒い画面は止まっているように見えます。' -ForegroundColor Yellow
+        Write-Host '   そのまま待てば、10秒ほどで自動で先へ進みます。' -ForegroundColor Yellow
         try { Start-Process ('https://github.com/orgs/{0}/invitation' -f $Org) } catch { }
         $deadline = (Get-Date).AddMinutes(15)
         while ($state -eq 'pending' -and (Get-Date) -lt $deadline) {
