@@ -9,7 +9,6 @@
 # - Claude と GitHub のログインは、本人がブラウザで行う（このスクリプトはパスワードを扱わない）。
 # - 会社のルールの置き場（非公開）を取ってきて組み込み、「業務フロー」のアイコンを作り、
 #   Orca に「KSW-AI」を登録して開く。続きは Orca の中の Claude が進める。
-# - 前の名前（%USERPROFILE%\小室鉄建Claude）で入れた人は、KSW-AI へ移す（プロフィールの me もそのまま移る）。
 # - 何度実行しても安全。終わった所は飛ばして続きから進む。
 # - 進み具合は %USERPROFILE%\.komuro-claude\setup-state.json、記録は同じ場所の setup.log。
 # - このファイルは公開される。鍵・会社のルール・個人の情報は入れない。
@@ -27,7 +26,6 @@ $FlowUrl      = 'https://ksw-gyomu-flow.vercel.app'
 $OneLine      = 'irm https://raw.githubusercontent.com/komuro-tekken/ksw-setup/main/setup.ps1 | iex'
 $UserDir      = $env:USERPROFILE
 $RepoDir      = Join-Path $UserDir 'KSW-AI'
-$OldRepoDir   = Join-Path $UserDir '小室鉄建Claude'    # 前の名前。すでに入れた人の移り変わり用
 $StateDir     = Join-Path $UserDir '.komuro-claude'
 $StateFile    = Join-Path $StateDir 'setup-state.json'
 $LogFile      = Join-Path $StateDir 'setup.log'
@@ -815,40 +813,8 @@ function Clone-Rules([string]$Dest) {
     }
 }
 
-# 前の名前（小室鉄建Claude）で入れた人は、新しい名前（KSW-AI）へ移す。プロフィール（me）は中に入ったまま移る。
-function Move-OldRepo {
-    if (-not (Test-Path -LiteralPath $OldRepoDir)) { return }
-    if (Test-Path -LiteralPath $RepoDir) {
-        # 両方あるときは新しい方を使う。新しい方にプロフィールが無ければ写す。前の方は消さない。
-        $oldMe = Join-Path $OldRepoDir 'me'
-        $newMe = Join-Path $RepoDir 'me'
-        if ((Test-Path -LiteralPath $oldMe) -and -not (Test-Path -LiteralPath $newMe)) {
-            Copy-Item -LiteralPath $oldMe -Destination $newMe -Recurse -Force
-            Write-Info 'プロフィール（me）を、前の名前のフォルダから写しました。'
-        }
-        Write-Note ('前の名前のフォルダ {0} が残っています。今は {1} を使います。動くのを確かめたら消してかまいません。' -f $OldRepoDir, $RepoDir)
-        return
-    }
-    if (Test-Path -LiteralPath (Join-Path $OldRepoDir '.git')) {
-        $remote = Invoke-GitQuiet @('-C', $OldRepoDir, 'remote', 'get-url', 'origin')
-        if ($remote.Code -ne 0 -or $remote.Text -notmatch [regex]::Escape(('{0}/{1}' -f $Org, $RulesRepo))) {
-            Write-Log ('{0} は会社のルールとは別のものなので、移さずに残します' -f $OldRepoDir)
-            return
-        }
-    }
-    try {
-        Move-Item -LiteralPath $OldRepoDir -Destination $RepoDir -ErrorAction Stop
-    } catch {
-        Write-Log ('名前の変更に失敗: {0}' -f $_)
-        Stop-Setup 'フォルダの名前を「小室鉄建Claude」から「KSW-AI」に変えられませんでした（どこかで開いたままの可能性があります）。' `
-            ('Orca とエクスプローラーの「小室鉄建Claude」の画面を閉じてから、' + $Again)
-    }
-    Write-Info 'フォルダの名前を「小室鉄建Claude」から「KSW-AI」に変えました。プロフィール（me）もそのまま入っています。'
-}
-
 function Step-Fetch {
     Write-Step 9 '会社のルールを取ってきます'
-    Move-OldRepo
     if (Test-Path -LiteralPath (Join-Path $RepoDir '.git')) {
         $remote = Invoke-GitQuiet @('-C', $RepoDir, 'remote', 'get-url', 'origin')
         if ($remote.Code -ne 0 -or $remote.Text -notmatch [regex]::Escape(('{0}/{1}' -f $Org, $RulesRepo))) {
@@ -1005,16 +971,13 @@ function Step-OrcaRegister {
     }
 
     $want = ([IO.Path]::GetFullPath($RepoDir)).TrimEnd('\').ToLowerInvariant()
-    $oldWant = ([IO.Path]::GetFullPath($OldRepoDir)).TrimEnd('\').ToLowerInvariant()
     $found = $false
-    $oldIds = @()
     $l = ConvertFrom-JsonSafe (Invoke-Native $script:OrcaCli @('repo', 'list', '--json')).Text
     if ($l -and $l.result -and $l.result.repos) {
         foreach ($repo in $l.result.repos) {
             if (-not $repo.path) { continue }
             $p = ($repo.path -replace '/', '\').TrimEnd('\').ToLowerInvariant()
             if ($p -eq $want) { $found = $true }
-            elseif ($p -eq $oldWant -and $repo.id) { $oldIds += [string]$repo.id }
         }
     }
     if (-not $found) {
@@ -1026,18 +989,6 @@ function Step-OrcaRegister {
         Write-Info '左の一覧に「KSW-AI」を載せました。'
     } else {
         Write-Info '左の一覧に「KSW-AI」が載っています。'
-    }
-    # 前の名前の登録を一覧から外す。Orca で登録を外す命令は project setup-delete（前の場所の会話の記録ごと外すので --force）。
-    # 外せなければ一覧から隠す。それもできなければ、続きの中で Claude が外す。
-    foreach ($id in $oldIds) {
-        $d = Invoke-Native $script:OrcaCli @('project', 'setup-delete', '--setup', $id, '--force', '--json')
-        if ($d.Code -eq 0) {
-            Write-Info '左の一覧から、前の名前の「小室鉄建Claude」を外しました。'
-        } else {
-            $h = Invoke-Native $script:OrcaCli @('repo', 'hide', '--repo', ('id:' + $id), '--json')
-            if ($h.Code -eq 0) { Write-Info '左の一覧から、前の名前の「小室鉄建Claude」を隠しました。' }
-            else { Write-Note '左の一覧に前の名前の「小室鉄建Claude」が残っています。続きの中で Claude が外します。' }
-        }
     }
     Save-Step 'orca-register'
 

@@ -32,9 +32,9 @@ irm https://raw.githubusercontent.com/komuro-tekken/ksw-setup/main/setup.ps1 | i
 - Claude と GitHub のログインを、本人がブラウザで行う（このスクリプトはパスワードを扱いません）
 - Claude が会社のチーム（Team）の席で入ったかを確かめる。個人の契約で入っていたら、ログインし直してもらう
 - Chrome で Claude in Chrome の拡張機能のページを開き、本人が追加して、Claude と同じ組織（KOMURO STEEL WORKS）でログインする。できなければ、続きの中で Claude が案内する
-- 会社の非公開の置き場から、共通ルールとスキルを取ってきて Claude に組み込む（置き場所は `%USERPROFILE%\KSW-AI`。前の名前の `小室鉄建Claude` で入れた人は、KSW-AI へ移す。プロフィールもそのまま移る）
+- 会社の非公開の置き場から、共通ルールとスキルを取ってきて Claude に組み込む（置き場所は `%USERPROFILE%\KSW-AI`）
 - デスクトップとスタートメニューに「業務フロー」のアイコンを作る
-- Orca に「KSW-AI」を登録して開く（前の名前の「小室鉄建Claude」の登録は一覧から外す）
+- Orca に「KSW-AI」を登録して開く
 
 続きの設定（本人のこと・連携）は、Orca の中の Claude が質問しながら進めます。
 
