@@ -1,12 +1,15 @@
-# 小室鉄建Claude 初期設定（社員のWindowsパソコン用）
+# KSW-AI 初期設定（社員のWindowsパソコン用）
 #
 # 使い方：スタートボタンから「PowerShell」（管理者ではない普通の方）を開き、次の1行を貼って Enter。
 #   irm https://raw.githubusercontent.com/komuro-tekken/ksw-setup/main/setup.ps1 | iex
 #
-# - Git・GitHub CLI・Python・Claude Code・Orca と、見積・図面の道具の部品を入れる。
+# - 最初に「はじめる前の確認」をする。足りない物があれば、何も入れずに止まり、やることを一覧で出す。
+# - Git・GitHub CLI・Python・Chrome・Claude Code・Orca と、見積・図面の道具の部品を入れる。
+# - Chrome に Claude in Chrome の拡張機能のページを開き、本人に入れてもらう。
 # - Claude と GitHub のログインは、本人がブラウザで行う（このスクリプトはパスワードを扱わない）。
 # - 会社のルールの置き場（非公開）を取ってきて組み込み、「業務フロー」のアイコンを作り、
-#   Orca に「小室鉄建Claude」を登録して開く。続きは Orca の中の Claude が進める。
+#   Orca に「KSW-AI」を登録して開く。続きは Orca の中の Claude が進める。
+# - 前の名前（%USERPROFILE%\小室鉄建Claude）で入れた人は、KSW-AI へ移す（プロフィールの me もそのまま移る）。
 # - 何度実行しても安全。終わった所は飛ばして続きから進む。
 # - 進み具合は %USERPROFILE%\.komuro-claude\setup-state.json、記録は同じ場所の setup.log。
 # - このファイルは公開される。鍵・会社のルール・個人の情報は入れない。
@@ -23,19 +26,23 @@ $KeyInRepo    = 'gchat/client_secret.json'
 $FlowUrl      = 'https://ksw-gyomu-flow.vercel.app'
 $OneLine      = 'irm https://raw.githubusercontent.com/komuro-tekken/ksw-setup/main/setup.ps1 | iex'
 $UserDir      = $env:USERPROFILE
-$RepoDir      = Join-Path $UserDir '小室鉄建Claude'
+$RepoDir      = Join-Path $UserDir 'KSW-AI'
+$OldRepoDir   = Join-Path $UserDir '小室鉄建Claude'    # 前の名前。すでに入れた人の移り変わり用
 $StateDir     = Join-Path $UserDir '.komuro-claude'
 $StateFile    = Join-Path $StateDir 'setup-state.json'
 $LogFile      = Join-Path $StateDir 'setup.log'
 $LocalBin     = Join-Path $UserDir '.local\bin'
 $KeyFile      = Join-Path $RepoDir 'tools\gchat\client_secret.json'
-$TotalSteps   = 12
+# Claude in Chrome の拡張機能（Claude Code の公式の説明 code.claude.com/docs/en/chrome に載っている Chrome ウェブストアの物）
+$ChromeExtId  = 'fcoeoabgfenejglbffodgkkbkcdhcgfn'
+$ChromeExtUrl = 'https://chromewebstore.google.com/detail/claude/' + $ChromeExtId
+$TotalSteps   = 13
 $Again        = '同じ1行をもう一度PowerShellに貼って、Enterを押してください。'
 $AskKomuro    = '小室さんに連絡してください。'
 
 $script:State = @{ steps = @{} }
 $script:Git = $null; $script:Gh = $null; $script:Py = $null; $script:Claude = $null
-$script:OrcaExe = $null; $script:OrcaCli = $null; $script:KeyLater = $false
+$script:OrcaExe = $null; $script:OrcaCli = $null; $script:KeyLater = $false; $script:ChromeLater = $false
 
 # ---------- 表示と記録 ----------
 function Write-Log([string]$Text) {
@@ -189,6 +196,19 @@ function Find-Gh {
     return First-Existing $list
 }
 
+function Find-Chrome {
+    $list = @((Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'))
+    if (${env:ProgramFiles(x86)}) { $list += (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe') }
+    $list += (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+    foreach ($k in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe',
+                     'HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe',
+                     'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe')) {
+        $v = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
+        if ($v -and $v.PSObject.Properties['(default)'] -and $v.'(default)') { $list += ([string]$v.'(default)').Trim('"') }
+    }
+    return First-Existing $list
+}
+
 function Test-PythonOk([string]$Exe) {
     if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $false }
     if ($Exe -like '*\WindowsApps\*') { return $false }   # ストアを開くだけの入口は使わない
@@ -268,9 +288,53 @@ function ConvertFrom-JsonSafe([string]$Text) {
     } catch { return $null }
 }
 
-# ---------- 1. 準備を確かめる ----------
+# ---------- 1. はじめる前の確認 ----------
+# 道具を入れる前に、足りない物が無いかを確かめる。足りなければ全部を一覧にして、何も入れずに止まる。
+# 本人に聞く4つは、一度全部「はい」で通ったら次からは聞かない（進み具合に 'precheck' が残る）。自動で見る物は毎回見る。
+function Read-YesNo([string]$Question) {
+    Write-Host ''
+    Write-Host ('   {0}' -f $Question)
+    $ans = Read-Host '   はいなら Y、いいえなら N を押して Enter'
+    $yes = ($ans -match '^\s*[YyＹｙ]')
+    Write-Log ('  質問: {0} → {1}' -f $Question, $(if ($yes) { 'Y' } else { 'N' }))
+    return $yes
+}
+
+# 返事が返ってくれば、つながっている（403 などは、つながった上での断り）。407 はプロキシで止められている。
+function Test-Reachable([string]$Url) {
+    try {
+        [void](Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop)
+        return $true
+    } catch {
+        $err = $_
+        $code = 0
+        try { if ($err.Exception.Response) { $code = [int]$err.Exception.Response.StatusCode } } catch { }
+        if ($code -gt 0 -and $code -ne 407) { return $true }
+        Write-Log ('つながらない: {0} {1}' -f $Url, $err.Exception.Message)
+        return $false
+    }
+}
+
+# 今のユーザーが Administrators（S-1-5-32-544）に入っているか。「はい」だけで許可を出せるかどうか。
+# 返す値：$true／$false／$null＝確かめられない
+function Test-AdminGroup {
+    $r = Invoke-Native 'whoami.exe' @('/groups')
+    if ($r.Code -ne 0) { return $null }
+    return ($r.Text -match 'S-1-5-32-544')
+}
+
+function Test-Winget {
+    $wg = Get-Command winget.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $wg) { return $false }
+    $v = Invoke-Native $wg.Source @('--version')
+    if ($v.Code -eq 0 -and $v.Text -match 'v?(\d+)\.(\d+)') {
+        return (([int]$Matches[1] -gt 1) -or ([int]$Matches[1] -eq 1 -and [int]$Matches[2] -ge 6))
+    }
+    return $false
+}
+
 function Step-Check {
-    Write-Step 1 'パソコンの準備を確かめます'
+    Write-Step 1 'はじめる前に、準備ができているかを確かめます'
     try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
     $env:PYTHONIOENCODING = 'utf-8'
     try {
@@ -284,19 +348,88 @@ function Step-Check {
             ('このPowerShellを閉じ、スタートボタンから「PowerShell」を普通に開き直して（右クリックの「管理者として実行」は使わない）、' + $Again)
     }
 
-    $wg = Get-Command winget.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-    $ok = $false
-    if ($wg) {
-        $v = Invoke-Native $wg.Source @('--version')
-        if ($v.Code -eq 0 -and $v.Text -match 'v?(\d+)\.(\d+)') {
-            $ok = ([int]$Matches[1] -gt 1) -or ([int]$Matches[1] -eq 1 -and [int]$Matches[2] -ge 6)
+    $miss = New-Object System.Collections.Generic.List[object]
+    $claudeFix = '会社のメールで、Claude（Anthropic）から届いたチームの招待メールを探し（迷惑メールの中も見てください）、メールのボタンを押して、会社のメールアドレスで承認してください。招待のメールが届いていなければ、小室さんに「Claudeのチームの招待を送って」と連絡してください。'
+
+    # 本人に聞く4つ（全部聞いてから、まとめて出す）
+    $asked = $script:State.steps.ContainsKey('precheck') -or $script:State.steps.ContainsKey('done')
+    if ($asked) {
+        Write-Info '本人に聞く4つの確認は、前に済んでいるので飛ばします。'
+    } else {
+        Write-Info '道具を入れる前に、4つ聞きます。'
+        if (-not (Read-YesNo '（1/4）会社のメールアドレスで claude.ai に入れますか？（会社のメールで Claude のアカウントを作ってありますか）')) {
+            $miss.Add([pscustomobject]@{ What = 'Claude に、会社のメールアドレスで入れていません。'; Fix = $claudeFix })
+        }
+        if (-not (Read-YesNo '（2/4）claude.ai に入った画面の左下に「KOMURO STEEL WORKS」と出ますか？（Claude の会社のチームに入れていますか）')) {
+            $miss.Add([pscustomobject]@{ What = 'claude.ai の左下に「KOMURO STEEL WORKS」が出ていません（会社のチームに入れていません）。'; Fix = $claudeFix })
+        }
+        if (-not (Read-YesNo '（3/4）会社のメールに、ブラウザで入れますか？（会社のメールのパスワードが分かりますか）')) {
+            $miss.Add([pscustomobject]@{ What = '会社のメールに、ブラウザで入れていません。'; Fix = '小室さんに「会社のメールに入れない」と連絡してください。' })
+        }
+        if (-not (Read-YesNo '（4/4）GitHub から届いた会社（komuro-tekken）の招待を承認しましたか？（会社のメールで GitHub のアカウントを作りましたか）')) {
+            $miss.Add([pscustomobject]@{ What = 'GitHub の会社（komuro-tekken）の招待を、まだ承認していません。'; Fix = '会社のメールで、GitHub から届いた招待のメール（komuro-tekken）を探し（迷惑メールの中も見てください）、「Join」を押してください。GitHub のアカウントが無ければ、そのメールから会社のメールで作れます。招待が期限切れなら、小室さんに「GitHubの招待を送り直して」と連絡してください。' })
+        }
+        if ($miss.Count -eq 0) { Save-Step 'precheck' }
+    }
+
+    # 自動で見る物（毎回）
+    Write-Host ''
+    Write-Info 'インターネットと、パソコンの空きを確かめています...'
+    $bad = @()
+    foreach ($h in @('claude.ai', 'github.com')) {
+        if (-not (Test-Reachable ('https://{0}/' -f $h))) { $bad += $h }
+    }
+    if ($bad.Count -gt 0) {
+        $miss.Add([pscustomobject]@{ What = ('インターネットで {0} につながりません。' -f ($bad -join ' と ')); Fix = 'Wi-Fi やケーブルがつながっているか確かめてください。ブラウザで claude.ai と github.com が開けるかも見てください。直らなければ、小室さんに連絡してください。' })
+    }
+
+    $freeGb = $null
+    try { $freeGb = [math]::Round((New-Object IO.DriveInfo $env:SystemDrive).AvailableFreeSpace / 1GB, 1) } catch { }
+    Write-Log ('{0} の空き: {1} GB' -f $env:SystemDrive, $(if ($null -ne $freeGb) { $freeGb } else { '（確かめられない）' }))
+    if ($null -ne $freeGb -and $freeGb -lt 5) {
+        $miss.Add([pscustomobject]@{ What = ('パソコン（{0} ドライブ）の空きが足りません（いま {1}GB。5GB 以上いります）。' -f $env:SystemDrive.TrimEnd(':'), $freeGb); Fix = '要らないファイルを消すか、ごみ箱を空にして、空きを5GB以上にしてください。分からなければ、小室さんに連絡してください。' })
+    }
+
+    if (-not (Test-Winget)) {
+        try { Start-Process 'ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1' } catch { }
+        $miss.Add([pscustomobject]@{ What = 'パソコンに「アプリ インストーラー」が無いか古いため、道具を入れられません。'; Fix = 'いま開いた Microsoft Store の画面で「アプリ インストーラー」の「更新」か「入手」を押してください。画面が開かなければ、Microsoft Store を開いて「アプリ インストーラー」を探してください。' })
+    }
+
+    # 管理者の許可：2段で道具を入れるときだけ要る。権限が無い人は「はい」だけでは進まず、管理者のパスワードが要る。
+    # 小室さんがそばで入れれば進めるので、止めずに注意として出す。
+    $adminNote = ''
+    Update-PathFromSystem
+    if (-not (Find-Git) -or -not (Find-Gh) -or -not (Find-Python) -or -not (Find-Chrome)) {
+        $inAdmins = Test-AdminGroup
+        if ($null -eq $inAdmins) { Write-Log '管理者のグループに入っているかを確かめられませんでした' }
+        elseif (-not $inAdmins) {
+            $adminNote = 'このパソコンのあなたのアカウントには、管理者の権限がありません。2段目で道具を入れるとき、「はい」だけでは進まず、管理者のパスワードを聞かれます。先に小室さんに連絡してください。'
         }
     }
-    if (-not $ok) {
-        try { Start-Process 'ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1' } catch { }
-        Stop-Setup 'パソコンに「アプリ インストーラー」が無いか古いため、道具を入れられません。' `
-            ('いま開いた Microsoft Store の画面で「アプリ インストーラー」の「更新」か「入手」を押してください。画面が開かなければ、Microsoft Store を開いて「アプリ インストーラー」を探してください。終わったら、' + $Again)
+
+    if ($miss.Count -gt 0) {
+        Write-Host ''
+        Write-Host '■ ここで止まりました（道具はまだ何も入れていません）' -ForegroundColor Red
+        Write-Host ('   足りない物が {0} つあります。' -f $miss.Count) -ForegroundColor Red
+        foreach ($m in $miss) {
+            Write-Host ''
+            Write-Host ('   ・{0}' -f $m.What) -ForegroundColor Red
+            Write-Host ('     やること　{0}' -f $m.Fix) -ForegroundColor Yellow
+            Write-Log ('足りない: {0} / やること: {1}' -f $m.What, $m.Fix)
+        }
+        if ($adminNote) {
+            Write-Host ''
+            Write-Host ('   ・{0}' -f $adminNote) -ForegroundColor Yellow
+            Write-Log ('  注意: {0}' -f $adminNote)
+        }
+        Write-Host ''
+        Write-Host '   できたら、もう一度同じ1行を入れてください。' -ForegroundColor Yellow
+        Write-Host ('   （記録の場所　{0}）' -f $LogFile) -ForegroundColor DarkGray
+        Write-Log ('はじめる前の確認で止まった（{0} 件）' -f $miss.Count)
+        throw 'KSW_STOP'
     }
+    Write-Info '準備はできています。道具を入れ始めます。'
+    if ($adminNote) { Write-Note $adminNote }
     Save-Step 'check'
 }
 
@@ -306,9 +439,9 @@ param([string]$Ids, [string]$LogPath)
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
-try { $Host.UI.RawUI.WindowTitle = '小室鉄建Claude の準備' } catch { }
+try { $Host.UI.RawUI.WindowTitle = 'KSW-AI の準備' } catch { }
 Write-Host ''
-Write-Host '小室鉄建Claude の準備で、道具を入れています。' -ForegroundColor Cyan
+Write-Host 'KSW-AI の準備で、道具を入れています。' -ForegroundColor Cyan
 Write-Host '終わると、この画面は自動で閉じます。10分ほどかかることがあります。' -ForegroundColor Cyan
 foreach ($id in ($Ids -split ',')) {
     if (-not $id) { continue }
@@ -323,7 +456,7 @@ foreach ($id in ($Ids -split ',')) {
 '@
 
 function Step-MachineTools {
-    Write-Step 2 '道具（Git・GitHub・Python）を入れます'
+    Write-Step 2 '道具（Git・GitHub・Python・Chrome）を入れます'
     Update-PathFromSystem
     $script:Git = Find-Git
     $script:Gh = Find-Gh
@@ -332,6 +465,7 @@ function Step-MachineTools {
     if (-not $script:Git) { $need += 'Git.Git' }
     if (-not $script:Gh) { $need += 'GitHub.cli' }
     if (-not $script:Py) { $need += 'Python.Python.3.13' }
+    if (-not (Find-Chrome)) { $need += 'Google.Chrome' }
     if ($need.Count -eq 0) {
         Write-Info '入っています。次へ進みます。'
         Save-Step 'machine-tools'
@@ -368,6 +502,8 @@ function Step-MachineTools {
         Stop-Setup ('{0} が入りませんでした（インターネットが途切れたか、入れる途中で止まりました）。' -f ($miss -join '・')) `
             ('Wi-Fiを確かめて、' + $Again + '直らなければ' + $AskKomuro)
     }
+    # Chrome は Claude in Chrome だけに使うので、入らなくても止めない（7段と続きの中で Claude が案内する）
+    if (-not (Find-Chrome)) { Write-Note 'Chrome が入りませんでした。ほかの道具は入ったので、先へ進みます。' }
     Write-Info '入れました。'
     Save-Step 'machine-tools'
 }
@@ -501,15 +637,7 @@ function Step-ClaudeLogin {
         Write-Info 'ログアウトしました。会社のチームでログインし直します。'
     }
 
-    # 会社のチームに入っていないと、ログインの画面が進まない
-    Write-Host ''
-    Write-Host '   先に、会社のメールに届いた「Claude のチームへの招待」を承認して、チームに入っておく必要があります。' -ForegroundColor Yellow
-    $ans = Read-Host '   チームに入っていれば Y、まだなら N を押して Enter'
-    if ($ans -notmatch '^\s*[YyＹｙ]') {
-        Stop-Setup 'Claude の会社のチームに、まだ入っていません。' `
-            ('会社のメールで、Claude（Anthropic）から届いた招待のメールを探してください（迷惑メールの中も見てください）。メールのボタンを押し、会社のメールアドレスでログインしてチームに入ってから、' + $Again + '招待のメールが見つからなければ、小室さんに「Claudeのチームの招待を送って」と連絡してください。')
-    }
-
+    # 会社のチームに入っているかは、1段の「はじめる前の確認」で本人に聞いてある
     Write-Host ''
     Write-Host '   ブラウザでClaudeのログイン画面が開きます。' -ForegroundColor Yellow
     Write-Host '   会社のメールアドレスでログインし、「承認する」（Authorize）を押してください。' -ForegroundColor Yellow
@@ -542,7 +670,65 @@ function Step-ClaudeLogin {
     Save-Step 'claude-login'
 }
 
-# ---------- 7. GitHub のログインと会社への参加 ----------
+# ---------- 7. Claude in Chrome ----------
+# Chrome の中に拡張機能が入ったかは、プロファイルの Extensions に拡張機能のIDのフォルダがあるかで見る。
+# 返す値：$true／$false／$null＝Chrome をまだ一度も開いていないなど、確かめられない
+function Test-ChromeExt {
+    $root = Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data'
+    if (-not (Test-Path -LiteralPath $root)) { return $null }
+    foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+        if (Test-Path -LiteralPath (Join-Path $d.FullName ('Extensions\' + $ChromeExtId))) { return $true }
+    }
+    return $false
+}
+
+function Set-ChromeLater([string]$Why) {
+    $script:ChromeLater = $true
+    Write-Log ('Claude in Chrome: あとで（{0}）' -f $Why)
+    Save-Step 'chrome-ext-later'
+}
+
+function Step-ChromeExt {
+    Write-Step 7 'Claude in Chrome（Chrome の画面を Claude が操作する機能）をつなぎます'
+    if ($script:State.steps.ContainsKey('chrome-ext')) {
+        Write-Info '前につないであります。次へ進みます。'
+        return
+    }
+    $chrome = Find-Chrome
+    if (-not $chrome) {
+        Write-Note 'Chrome が見つかりませんでした。続きの中で Claude が案内します。先へ進みます。'
+        Set-ChromeLater 'Chrome が無い'
+        return
+    }
+    Write-Host ''
+    Write-Host '   Chrome で、Claude の拡張機能（Claude in Chrome）のページを開きます。' -ForegroundColor Yellow
+    Write-Host '   1. 「Chrome に追加」を押し、確かめの小さな画面でも「拡張機能を追加」を押してください。' -ForegroundColor Yellow
+    Write-Host '   2. Chrome の右上の Claude のマークを押し、会社のメールアドレスで Claude にログインしてください。' -ForegroundColor Yellow
+    Write-Host '      （マークが見えなければ、右上のパズルのマークを押すと中にあります）' -ForegroundColor Yellow
+    Write-Host '   3. 組織を選ぶ画面が出たら「KOMURO STEEL WORKS」を選んでください。' -ForegroundColor Yellow
+    Write-Host '      （さっきログインした Claude と同じ組織でないと、Claude が Chrome を使えません）' -ForegroundColor Yellow
+    Write-Host '   終わったら、この画面に戻ってきてください。' -ForegroundColor Yellow
+    try { Start-Process -FilePath $chrome -ArgumentList $ChromeExtUrl } catch { Write-Log ('Chrome を開けませんでした: {0}' -f $_) }
+
+    if (-not (Read-YesNo 'ログインまで終わりましたか？（組織は「KOMURO STEEL WORKS」を選びましたか）')) {
+        Write-Note 'あとで、続きの中で Claude が案内します。先へ進みます。'
+        Set-ChromeLater '本人が N'
+        return
+    }
+    $found = Test-ChromeExt
+    if ($found -eq $false) {
+        Write-Note 'Chrome の中に Claude の拡張機能が見つかりませんでした。続きの中で Claude がもう一度案内します。先へ進みます。'
+        Set-ChromeLater '拡張機能のフォルダが無い'
+        return
+    }
+    if ($null -eq $found) { Write-Log 'Claude in Chrome: 拡張機能が入ったかを確かめられないので、本人の Y を信じます' }
+    $script:State.steps.Remove('chrome-ext-later')
+    Write-Log 'Claude in Chrome: つないだ'
+    Write-Info 'つなぎました。'
+    Save-Step 'chrome-ext'
+}
+
+# ---------- 8. GitHub のログインと会社への参加 ----------
 function Get-OrgState {
     $r = Invoke-Native $script:Gh @('api', ('user/memberships/orgs/{0}' -f $Org), '--jq', '.state')
     if ($r.Code -eq 0) { return $r.Text.Trim() }
@@ -551,7 +737,7 @@ function Get-OrgState {
 }
 
 function Step-GitHub {
-    Write-Step 7 '会社の資料置き場（GitHub）にログインします'
+    Write-Step 8 '会社の資料置き場（GitHub）にログインします'
     $st = Invoke-Native $script:Gh @('auth', 'status', '--hostname', 'github.com')
     if ($st.Code -ne 0) {
         Write-Host ''
@@ -614,7 +800,7 @@ function Step-GitHub {
     Save-Step 'github'
 }
 
-# ---------- 8. 会社のルールを取ってくる ----------
+# ---------- 9. 会社のルールを取ってくる ----------
 function Invoke-GitQuiet([string[]]$Arguments) {
     $env:GIT_TERMINAL_PROMPT = '0'
     $env:GCM_INTERACTIVE = 'never'
@@ -629,8 +815,40 @@ function Clone-Rules([string]$Dest) {
     }
 }
 
+# 前の名前（小室鉄建Claude）で入れた人は、新しい名前（KSW-AI）へ移す。プロフィール（me）は中に入ったまま移る。
+function Move-OldRepo {
+    if (-not (Test-Path -LiteralPath $OldRepoDir)) { return }
+    if (Test-Path -LiteralPath $RepoDir) {
+        # 両方あるときは新しい方を使う。新しい方にプロフィールが無ければ写す。前の方は消さない。
+        $oldMe = Join-Path $OldRepoDir 'me'
+        $newMe = Join-Path $RepoDir 'me'
+        if ((Test-Path -LiteralPath $oldMe) -and -not (Test-Path -LiteralPath $newMe)) {
+            Copy-Item -LiteralPath $oldMe -Destination $newMe -Recurse -Force
+            Write-Info 'プロフィール（me）を、前の名前のフォルダから写しました。'
+        }
+        Write-Note ('前の名前のフォルダ {0} が残っています。今は {1} を使います。動くのを確かめたら消してかまいません。' -f $OldRepoDir, $RepoDir)
+        return
+    }
+    if (Test-Path -LiteralPath (Join-Path $OldRepoDir '.git')) {
+        $remote = Invoke-GitQuiet @('-C', $OldRepoDir, 'remote', 'get-url', 'origin')
+        if ($remote.Code -ne 0 -or $remote.Text -notmatch [regex]::Escape(('{0}/{1}' -f $Org, $RulesRepo))) {
+            Write-Log ('{0} は会社のルールとは別のものなので、移さずに残します' -f $OldRepoDir)
+            return
+        }
+    }
+    try {
+        Move-Item -LiteralPath $OldRepoDir -Destination $RepoDir -ErrorAction Stop
+    } catch {
+        Write-Log ('名前の変更に失敗: {0}' -f $_)
+        Stop-Setup 'フォルダの名前を「小室鉄建Claude」から「KSW-AI」に変えられませんでした（どこかで開いたままの可能性があります）。' `
+            ('Orca とエクスプローラーの「小室鉄建Claude」の画面を閉じてから、' + $Again)
+    }
+    Write-Info 'フォルダの名前を「小室鉄建Claude」から「KSW-AI」に変えました。プロフィール（me）もそのまま入っています。'
+}
+
 function Step-Fetch {
-    Write-Step 8 '会社のルールを取ってきます'
+    Write-Step 9 '会社のルールを取ってきます'
+    Move-OldRepo
     if (Test-Path -LiteralPath (Join-Path $RepoDir '.git')) {
         $remote = Invoke-GitQuiet @('-C', $RepoDir, 'remote', 'get-url', 'origin')
         if ($remote.Code -ne 0 -or $remote.Text -notmatch [regex]::Escape(('{0}/{1}' -f $Org, $RulesRepo))) {
@@ -662,7 +880,7 @@ function Step-Fetch {
         } catch {
             Write-Log ('入れ替えに失敗: {0}' -f $_)
             Stop-Setup '前に入れたフォルダを入れ替えられませんでした（どこかで開いたままの可能性があります）。' `
-                ('Orca とエクスプローラーの「小室鉄建Claude」の画面を閉じてから、' + $Again)
+                ('Orca とエクスプローラーの「KSW-AI」の画面を閉じてから、' + $Again)
         }
         Write-Info ('前のものは {0} に残しました。動くのを確かめたら消してかまいません。' -f $backup)
     } else {
@@ -689,9 +907,9 @@ function Step-Fetch {
     Save-Step 'fetch'
 }
 
-# ---------- 9. Googleチャットの鍵 ----------
+# ---------- 10. Googleチャットの鍵 ----------
 function Step-Key {
-    Write-Step 9 'Googleチャットを使うための鍵を置きます'
+    Write-Step 10 'Googleチャットを使うための鍵を置きます'
     $r = Invoke-Native $script:Gh @('api', ('repos/{0}/{1}/contents/{2}' -f $Org, $KeysRepo, $KeyInRepo)) -NoLogOutput
     $ok = $false
     if ($r.Code -eq 0) {
@@ -720,9 +938,9 @@ function Step-Key {
     }
 }
 
-# ---------- 10. 会社のルールを組み込む ----------
+# ---------- 11. 会社のルールを組み込む ----------
 function Step-Install {
-    Write-Step 10 '会社のルールとスキルを Claude に組み込みます'
+    Write-Step 11 '会社のルールとスキルを Claude に組み込みます'
     $r = Invoke-Native $script:Py @((Join-Path $RepoDir 'tools\setup\install_company.py'))
     foreach ($l in ($r.Text -split "`n")) { Write-Log ('    | {0}' -f $l) }
     if ($r.Code -ne 0) {
@@ -732,9 +950,9 @@ function Step-Install {
     Save-Step 'install'
 }
 
-# ---------- 11. 業務フローのアイコン ----------
+# ---------- 12. 業務フローのアイコン ----------
 function Step-FlowIcon {
-    Write-Step 11 'デスクトップに「業務フロー」のアイコンを作ります'
+    Write-Step 12 'デスクトップに「業務フロー」のアイコンを作ります'
     $edgeList = @((Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'))
     if (${env:ProgramFiles(x86)}) { $edgeList = @((Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')) + $edgeList }
     $edge = First-Existing $edgeList
@@ -763,9 +981,9 @@ function Step-FlowIcon {
     }
 }
 
-# ---------- 12. Orca に登録して開く ----------
+# ---------- 13. Orca に登録して開く ----------
 function Step-OrcaRegister {
-    Write-Step 12 'Orca に「小室鉄建Claude」を登録して開きます'
+    Write-Step 13 'Orca に「KSW-AI」を登録して開きます'
     if (-not $script:OrcaCli) { $script:OrcaCli = Find-OrcaCli }
     if (-not $script:OrcaCli) {
         try { Start-Process -FilePath $script:OrcaExe } catch { }
@@ -787,11 +1005,16 @@ function Step-OrcaRegister {
     }
 
     $want = ([IO.Path]::GetFullPath($RepoDir)).TrimEnd('\').ToLowerInvariant()
+    $oldWant = ([IO.Path]::GetFullPath($OldRepoDir)).TrimEnd('\').ToLowerInvariant()
     $found = $false
+    $oldIds = @()
     $l = ConvertFrom-JsonSafe (Invoke-Native $script:OrcaCli @('repo', 'list', '--json')).Text
     if ($l -and $l.result -and $l.result.repos) {
         foreach ($repo in $l.result.repos) {
-            if ($repo.path -and (($repo.path -replace '/', '\').TrimEnd('\').ToLowerInvariant() -eq $want)) { $found = $true }
+            if (-not $repo.path) { continue }
+            $p = ($repo.path -replace '/', '\').TrimEnd('\').ToLowerInvariant()
+            if ($p -eq $want) { $found = $true }
+            elseif ($p -eq $oldWant -and $repo.id) { $oldIds += [string]$repo.id }
         }
     }
     if (-not $found) {
@@ -800,9 +1023,21 @@ function Step-OrcaRegister {
             Write-Note 'Orca の一覧に載せられませんでした。登録は Orca の中の Claude に頼みます。'
             return $false
         }
-        Write-Info '左の一覧に「小室鉄建Claude」を載せました。'
+        Write-Info '左の一覧に「KSW-AI」を載せました。'
     } else {
-        Write-Info '左の一覧に「小室鉄建Claude」が載っています。'
+        Write-Info '左の一覧に「KSW-AI」が載っています。'
+    }
+    # 前の名前の登録を一覧から外す。Orca で登録を外す命令は project setup-delete（前の場所の会話の記録ごと外すので --force）。
+    # 外せなければ一覧から隠す。それもできなければ、続きの中で Claude が外す。
+    foreach ($id in $oldIds) {
+        $d = Invoke-Native $script:OrcaCli @('project', 'setup-delete', '--setup', $id, '--force', '--json')
+        if ($d.Code -eq 0) {
+            Write-Info '左の一覧から、前の名前の「小室鉄建Claude」を外しました。'
+        } else {
+            $h = Invoke-Native $script:OrcaCli @('repo', 'hide', '--repo', ('id:' + $id), '--json')
+            if ($h.Code -eq 0) { Write-Info '左の一覧から、前の名前の「小室鉄建Claude」を隠しました。' }
+            else { Write-Note '左の一覧に前の名前の「小室鉄建Claude」が残っています。続きの中で Claude が外します。' }
+        }
     }
     Save-Step 'orca-register'
 
@@ -822,7 +1057,7 @@ function Step-OrcaRegister {
 
 # ---------- 本体 ----------
 Write-Host ''
-Write-Host '小室鉄建Claude の準備を始めます。全部で20〜30分ほどです。' -ForegroundColor Green
+Write-Host 'KSW-AI の準備を始めます。全部で20〜30分ほどです。' -ForegroundColor Green
 Write-Host '途中でブラウザが開いたら、画面の案内どおりに進めてください。この画面は最後まで閉じないでください。' -ForegroundColor Green
 Write-Log '===== 開始 ====='
 Read-State
@@ -834,6 +1069,7 @@ try {
     Step-Orca
     Step-PythonParts
     Step-ClaudeLogin
+    Step-ChromeExt
     Step-GitHub
     Step-Fetch
     Step-Key
@@ -848,15 +1084,20 @@ try {
     if ($chat) {
         Write-Host '   Orca の画面で、セットアップの続きのチャットが始まっています。' -ForegroundColor Green
         Write-Host '   Orca の画面に切り替えて、Claude の質問に答えてください。' -ForegroundColor Green
-        Write-Host '   チャットが見当たらなければ、Orca の左の「小室鉄建Claude」で新しいチャットを開き、' -ForegroundColor Green
+        Write-Host '   チャットが見当たらなければ、Orca の左の「KSW-AI」で新しいチャットを開き、' -ForegroundColor Green
         Write-Host '   「セットアップの続きをして」と送ってください。' -ForegroundColor Green
     } else {
-        Write-Host '   Orca の左の「小室鉄建Claude」で新しいチャットを開き、' -ForegroundColor Green
+        Write-Host '   Orca の左の「KSW-AI」で新しいチャットを開き、' -ForegroundColor Green
         Write-Host '   「セットアップの続きをして」と送ってください。' -ForegroundColor Green
-        Write-Host '   左の一覧に「小室鉄建Claude」が無ければ、どのチャットでもよいので同じように送ってください。' -ForegroundColor Green
+        Write-Host '   左の一覧に「KSW-AI」が無ければ、どのチャットでもよいので同じように送ってください。' -ForegroundColor Green
     }
+    Write-Host '   Orca の中で、Claude が7つの段で質問します。' -ForegroundColor Green
+    Write-Host '   答えると、メール・予定・Notion を見ながら、仕事を手伝えるようになります。' -ForegroundColor Green
     if ($script:KeyLater) {
         Write-Host '   Googleチャットの鍵だけ取れませんでした。続きの中で Claude が案内します。' -ForegroundColor Yellow
+    }
+    if ($script:ChromeLater) {
+        Write-Host '   Claude in Chrome は、まだつながっていません。続きの中で Claude が案内します。' -ForegroundColor Yellow
     }
     Write-Host '   この画面は閉じてかまいません。' -ForegroundColor Green
 } catch {
