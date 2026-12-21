@@ -458,17 +458,65 @@ function Step-PythonParts {
 }
 
 # ---------- 6. Claude のログイン ----------
+# ログインの状態（claude auth status の JSON）から、会社のチーム（Team）の席で入っているかを見る。
+# 返す値：'team'＝会社のチーム／'other'＝個人など別の契約／'unknown'＝確かめられない
+function Get-ClaudePlan([string]$Text) {
+    $j = ConvertFrom-JsonSafe $Text
+    if (-not $j -or -not $j.PSObject.Properties['subscriptionType']) { return 'unknown' }
+    $t = [string]$j.subscriptionType
+    Write-Log ('Claude の契約の種類: {0}' -f $(if ($t) { $t } else { '（空）' }))
+    if (-not $t) { return 'unknown' }
+    if ($t -eq 'team' -or $t -eq 'enterprise') { return 'team' }
+    return 'other'
+}
+
+function Get-ClaudeOrgName([string]$Text) {
+    $j = ConvertFrom-JsonSafe $Text
+    if ($j -and $j.PSObject.Properties['orgName'] -and $j.orgName) { return [string]$j.orgName }
+    return ''
+}
+
 function Step-ClaudeLogin {
     Write-Step 6 'Claude にログインします'
     $st = Invoke-Native $script:Claude @('auth', 'status')
     if ($st.Code -eq 0) {
-        Write-Info 'ログインしています。次へ進みます。'
-        Save-Step 'claude-login'
-        return
+        $plan = Get-ClaudePlan $st.Text
+        if ($plan -ne 'other') {
+            if ($plan -eq 'team') { Write-Info 'ログインしています（会社のチーム）。次へ進みます。' }
+            else { Write-Info 'ログインしています。次へ進みます。' }
+            Save-Step 'claude-login'
+            return
+        }
+        $org = Get-ClaudeOrgName $st.Text
+        Write-Host ''
+        Write-Host '   いまのClaudeは、会社のチームではない契約（個人など）でログインしています。' -ForegroundColor Yellow
+        if ($org) { Write-Host ('   いま入っている所：{0}' -f $org) -ForegroundColor Yellow }
+        Write-Host '   いったんログアウトして、会社のチームでログインし直します。' -ForegroundColor Yellow
+        $ans = Read-Host '   ログインし直してよければ Y、やめるなら N を押して Enter'
+        if ($ans -notmatch '^\s*[YyＹｙ]') {
+            Stop-Setup 'Claude が、会社のチームではない契約でログインしています。' `
+                ('会社のチームでログインし直すため、' + $Again + 'Y を押してください。')
+        }
+        [void](Invoke-Native $script:Claude @('auth', 'logout'))
+        Write-Info 'ログアウトしました。会社のチームでログインし直します。'
     }
+
+    # 会社のチームに入っていないと、ログインの画面が進まない
+    Write-Host ''
+    Write-Host '   先に、会社のメールに届いた「Claude のチームへの招待」を承認して、チームに入っておく必要があります。' -ForegroundColor Yellow
+    $ans = Read-Host '   チームに入っていれば Y、まだなら N を押して Enter'
+    if ($ans -notmatch '^\s*[YyＹｙ]') {
+        Stop-Setup 'Claude の会社のチームに、まだ入っていません。' `
+            ('会社のメールで、Claude（Anthropic）から届いた招待のメールを探してください（迷惑メールの中も見てください）。メールのボタンを押し、会社のメールアドレスでログインしてチームに入ってから、' + $Again + '招待のメールが見つからなければ、小室さんに「Claudeのチームの招待を送って」と連絡してください。')
+    }
+
     Write-Host ''
     Write-Host '   ブラウザでClaudeのログイン画面が開きます。' -ForegroundColor Yellow
     Write-Host '   会社のメールアドレスでログインし、「承認する」（Authorize）を押してください。' -ForegroundColor Yellow
+    Write-Host '   組織を選ぶ画面が出たら、会社のチームを選んでください（「○○''s Organization」ではない方）。' -ForegroundColor Yellow
+    Write-Host '   ブラウザにコードが出たら、コピーして、この黒い画面に貼り付けて Enter を押してください。' -ForegroundColor Yellow
+    Write-Host '   （貼り付けは、Ctrl キーを押しながら V。だめなら画面の上で右クリック）' -ForegroundColor Yellow
+    Write-Host '   ブラウザに何も出ないまま進まないときは、Ctrl キーを押しながら C を押して止め、小室さんに連絡してください。' -ForegroundColor Yellow
     Write-Host '   終わったら、この画面に戻ってきてください。' -ForegroundColor Yellow
     Write-Log 'Claude のログインを始めます'
     $old = $ErrorActionPreference
@@ -477,9 +525,20 @@ function Step-ClaudeLogin {
     $ErrorActionPreference = $old
     $st = Invoke-Native $script:Claude @('auth', 'status')
     if ($st.Code -ne 0) {
-        Stop-Setup 'Claude のログインが終わりませんでした。' ('会社のメールアドレスでログインできるか確かめて、' + $Again)
+        Stop-Setup 'Claude のログインが終わりませんでした。' `
+            ('会社のチームに入っているか、会社のメールアドレスでログインできるかを確かめて、' + $Again + '直らなければ' + $AskKomuro)
     }
-    Write-Info 'ログインできました。'
+    $plan = Get-ClaudePlan $st.Text
+    if ($plan -eq 'other') {
+        Stop-Setup 'Claude に、会社のチームではない契約（個人など）でログインしました。' `
+            ('組織を選ぶ画面で会社のチームを選ぶため、' + $Again + '「ログインし直してよければ Y」と出たら Y を押してください。会社のチームが選べなければ、' + $AskKomuro)
+    }
+    if ($plan -eq 'team') {
+        Write-Info 'ログインできました（会社のチーム）。'
+    } else {
+        Write-Info 'ログインできました。'
+        Write-Note '会社のチームで入ったかは、ここでは確かめられませんでした。続きの中で Claude が確かめます。'
+    }
     Save-Step 'claude-login'
 }
 
